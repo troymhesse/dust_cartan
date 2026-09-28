@@ -39,6 +39,7 @@ num_particles = match page {
 param inner_r = 2.5
 param outer_r = 5.0
 param eps = 0.01
+eps2 = eps * eps
 param dt = 0.01
 param G = 1
 param M = 1
@@ -220,22 +221,23 @@ two_body_force(p1: Particle, p2: Particle) = {
 }
 
 interaction_acceleration(particles) = {
-    if page == Test(Single) then 0.0 * pos of p0
-    else {
-        acc := 0.0 * reshape(pos of p0, extent(num_particles, 1))
-        new_acc := reduce acc1 := acc for i in 0..num_particles-1 {
-            reduce acc2 := acc1 for j in i+1..num_particles {
-                force := two_body_force(particles[i], particles[j])
+    zero_acc := 0.0 * (pos of p0)[0]
+    acceleration := for i in 0..num_particles {
+        p_i := particles[i]
+        reduce new_acc := zero_acc for j in 0..num_particles {
+            if j != i then {
+                r_sep := (pos of p_i) - (pos of particles[j])
+                r_eff2 := dot(r_sep, r_sep) + eps2
 
-                acc2 
-                but (
-                    (i,0): acc2[site(i,0)] - force / (m of particles[i]), 
-                    (j,0): acc2[site(j,0)] + force / (m of particles[j])
-                )
+                acc := - G * (m of particles[j]) * r_sep / (r_eff2 * sqrt(r_eff2))
+
+                new_acc + acc
+            } else {
+                new_acc
             }
         }
-        reshape(new_acc, extent(num_particles))
     }
+    acceleration
 }
 
 advance(s) = {

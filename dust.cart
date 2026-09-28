@@ -1,54 +1,124 @@
 use std::*
 
+fiber CentralObject = ( Binary | Single )
+
+fiber Test = ( Single | Circle | Eccentric | Escape | Body3 )
+
 fiber Particle = (
     m: Real
     pos: Vector<Real, 3>
     vel: Vector<Real, 3>
 )
 
+fiber MassPositions = (
+    r1: Vector<Real, 3>
+    r2: Vector<Real, 3>
+)
+
 struct State = {
     time: Real
     particles: Array<Particle, 1>
     acc: Array<Vector<Real, 3>, 1>
-    mpos: Array<Vector<Real, 3>, 1>
+    mpos: MassPositions
 }
 
-param cam = Camera(vec(0.0, 0.0, 0.0), rot([0.0, 1.5708, 0.0]), 12)
+param cam = Camera(vec(0.0, 0.0, 0.0), rot([0.0, pi/2, 0.0]), 4)
+param page: Test = Test(Body3)
 
-param num_particles = 200
+bg     = hex("#21252b")
+panel_c  = hex("#2c313a")
+accent = hex("#61afef")
+
+num_particles = match page {
+    Single then 1
+    Circle then 2
+    Eccentric then 2
+    Escape then 2
+    Body3 then 3
+}
 param inner_r = 2.5
 param outer_r = 5.0
 param eps = 0.01
-param dt = 0.05
+param dt = 0.01
 param G = 1
 param M = 1
 m = 3.0 * M / num_particles^2 # Mass of particles based on Maxwell ring stability condition
 param a = 1
-param mass_ratio = 0.2
-param ev = vec(0.5, 0.0)
+state mass_ratio = 0.7
+state ev = vec(0.2, 0.0)
 param golden_angle = 137.5 * pi / 180
 state physics_state: State|None = none
-state central_object = "single"
+state central_object = "binary"
 
-# fiber CentralObject = (Binary: Int | Single: Int)
+ms = match page {
+    Single then array([1])
+    Circle then array([m, m])
+    Eccentric then m * array([1 / (1 + mass_ratio), mass_ratio / (1 + mass_ratio)])
+    Escape then m * array([1 / (1 + mass_ratio), mass_ratio / (1 + mass_ratio)])
+    Body3 then array([1, 1, 1])
+}
+
+
+
+######################## INITIALIZATION ########################
+# SINGLE PARTICLE TEST
+single_particle = for i in 0..1 { Particle(ms[i], vec(0,0,0), vec(1/sqrt(20), 1/sqrt(20), 0)) }
+
+# CIRCULAR 2-BODY TEST
+while page == Test(Circle) { 
+    mass_ratio <- 1.0
+    ev <- vec(0.0, 0.0)
+}
+sides = array([1, -1])
+circle_particles = for i in 0..2 {
+    x := a/2 * sides[i]
+    vy := sqrt(G * sum(ms) / (a/2 * (sides[0] - sides[1]))) / 2 * sides[i]
+    Particle(ms[i], vec(x,0,0), vec(0,vy,0))
+}
+
+# ECCENTRIC 2-BODY TEST
+apo_distance = a * (1 - norm(ev))
+ecc_xs = apo_distance * array([ms[1], -ms[0]]) / sum(ms)
+apo_velocity = sqrt(G * sum(ms) / apo_distance * (1 + norm(ev)))
+ecc_vs = apo_velocity * array([ms[1], -ms[0]]) / sum(ms)
+eccentric_particles = for i in 0..2 {
+    Particle(ms[i], vec(ecc_xs[i],0,0), vec(0,ecc_vs[i],0))
+}
+
+# ESCAPE TRAJECTORY TEST
+esc_xs = vec(a/2 * sides, 5*a * sides, 0)
+esc_orb_vel = sqrt(G * sum(ms) / norm(esc_xs[1] - esc_xs[0]))
+escape_particles = for i in 0..2 {
+    Particle(ms[i], esc_xs[i], vec(0, -2 * esc_orb_vel * sides[i], 0))
+} 
+
+# 3-BODY FIGURE 8 TEST
+fig8_sym_xs = vec(0.24308753, -0.97000436, 0)
+fig8_sym_vs = vec(0.43236573, 0.466203685, 0)
+fig8_xs = array([fig8_sym_xs, -fig8_sym_xs, vec(0,0,0)])
+fig8_vs = array([fig8_sym_vs, fig8_sym_vs, -2*fig8_sym_vs])
+body3_particles = for i in 0..3 {
+    Particle(ms[i], fig8_xs[i], fig8_vs[i])
+}
 
 # Ring test
-# init_particles = for i in 0..num_particles {
-#     # Calculate initial positions
-#     r := 5.0
-#     phi := 2 * pi * i / num_particles
-#     x := r * cos(phi)
-#     y := r * sin(phi)
-#     z := 0.0
-#     # Calculate initial velocities
-#     omega := sqrt(G * M / r^3)
-#     vec(vx, vy) := omega * vec(-y, x)
-#     vz := 0.0
+ring_particles = for i in 0..num_particles {
+    # Calculate initial positions
+    r := 5.0
+    phi := 2 * pi * i / num_particles
+    x := r * cos(phi)
+    y := r * sin(phi)
+    z := 0.0
+    # Calculate initial velocities
+    omega := sqrt(G * M / r^3)
+    vec(vx, vy) := omega * vec(-y, x)
+    vz := 0.0
 
-#     Particle(m, vec(x,y,z), vec(vx,vy,vz))
-# }
+    Particle(m, vec(x,y,z), vec(vx,vy,vz))
+}
 
-init_particles = for i in 0..num_particles {
+# Disk of particles
+disk_particles = for i in 0..num_particles {
     # Calculate initial positions
     pow := 1
     r := outer_r * (i / num_particles)^pow + inner_r
@@ -66,24 +136,26 @@ init_particles = for i in 0..num_particles {
     Particle(m, vec(x,y,z), vec(vx,vy,vz))
 }
 
-# 2-body test
-# sides = [1, -1]
-# init_particles = for i in 0..num_particles {
-#     x := sides[i]
-#     vy := sqrt(G * (m + m) / (sides[0] - sides[1])) / 2 * sides[i]
-#     Particle(m, vec(x,0,0), vec(0,vy,0))
-# }
 
-p0 = init_particles
+p0 = match page {
+    Single then single_particle
+    Circle then circle_particles
+    Eccentric then eccentric_particles
+    Escape then escape_particles
+    Body3 then body3_particles
+}
 
 initial_state: State = {
     time: 0.0
     particles: p0
-    acc: interaction_acceleration(p0) + central_acceleration(pos of p0, mass_pos(0.0))
+    acc: interaction_acceleration(p0) #+ central_acceleration(pos of p0, mass_pos(0.0))
     mpos: mass_pos(0.0)
 }
+################################################################
 
 
+
+######################## SIMULATION ########################
 f(x, e, mean_anom) = x - e * sin(x) - mean_anom
 ecc_anom(t) = {
     e := norm(ev)
@@ -93,48 +165,51 @@ ecc_anom(t) = {
 }
 
 mass_pos(t) = {
-    if central_object == "single" then {
-        array([vec(0,0,0), vec(0,0,0)])
-    }
-    else if central_object == "binary" then {
-        anom := ecc_anom(t)
-        e := norm(ev)
-        x := a * (cos(anom) - e)
-        y := a * sqrt(1 - e * e) * sin(anom)
-        # Secondary position
-        x2 := - x / (1.0 + mass_ratio)
-        y2 := - y / (1.0 + mass_ratio)
-        z2 := 0
-        # Primary position
-        x1 := - x2 * mass_ratio
-        y1 := - y2 * mass_ratio
-        z1 := 0
-        array([vec(x1, y1, z1), vec(x2, y2, z2)])
-    }
+    # if central_object == "single" then {
+    #     array([vec(0,0,0), vec(0,0,0)])
+    # }
+    # else if central_object == "binary" then {
+    anom := ecc_anom(t)
+    e := norm(ev)
+    x := a * (cos(anom) - e)
+    y := a * sqrt(1 - e * e) * sin(anom)
+    # Secondary position
+    x2 := - x / (1.0 + mass_ratio)
+    y2 := - y / (1.0 + mass_ratio)
+    z2 := 0
+    # Primary position
+    x1 := - x2 * mass_ratio
+    y1 := - y2 * mass_ratio
+    z1 := 0
+    MassPositions( vec(x1, y1, z1), vec(x2, y2, z2))
+    # }
 }
 
-central_potential(x, y, z, mpos) = {
-    if central_object == "single" then {
-        - G * M / sqrt(x^2 + y^2 + z^2 + eps^2)
-    }
-    else if central_object == "binary" then {
-        r1 := mpos[0]
-        r2 := mpos[1]
-        p1 := vec(x, y, z) - r1
-        p2 := vec(x, y, z) - r2
-        M1 := M / (1.0 + mass_ratio)
-        M2 := mass_ratio * M1
+# central_potential(x, y, z, mpos) = {
+#     if central_object == "single" then {
+#         - G * M / sqrt(x^2 + y^2 + z^2 + eps^2)
+#     }
+#     else if central_object == "binary" then {
+#         r1 := mpos[0]
+#         r2 := mpos[1]
+#         p1 := vec(x, y, z) - r1
+#         p2 := vec(x, y, z) - r2
+#         M1 := M / (1.0 + mass_ratio)
+#         M2 := mass_ratio * M1
 
-        - G * M1 / sqrt(dot(p1, p1) + eps^2) - G * M2 / sqrt(dot(p2, p2) + eps^2)
-    }
-}
+#         - G * M1 / sqrt(dot(p1, p1) + eps^2) - G * M2 / sqrt(dot(p2, p2) + eps^2)
+#     }
+# }
 
-central_acceleration(vec(x, y, z), mpos) = {
-    ax := -central_potential(:x, y, z, mpos)
-    ay := -central_potential(x, :y, z, mpos)
-    az := -central_potential(x, y, :z, mpos)
-    vec(ax, ay, az)
-}
+# central_acceleration(vec(x, y, z), mpos) = {
+#     if page == Test(Single) then vec(0,0,0)
+#     else {
+#         ax := -central_potential(:x, y, z, mpos)
+#         ay := -central_potential(x, :y, z, mpos)
+#         az := -central_potential(x, y, :z, mpos)
+#         vec(ax, ay, az)
+#     }
+# }
 
 # p1 is 'source particle' in terms of direction of r_sep
 two_body_force(p1: Particle, p2: Particle) = {
@@ -145,19 +220,22 @@ two_body_force(p1: Particle, p2: Particle) = {
 }
 
 interaction_acceleration(particles) = {
-    acc := 0.0 * reshape(pos of p0, extent(num_particles, 1))
-    new_acc := reduce acc1 := acc for i in 0..num_particles-1 {
-        reduce acc2 := acc1 for j in i+1..num_particles {
-            force := two_body_force(particles[i], particles[j])
+    if page == Test(Single) then 0.0 * pos of p0
+    else {
+        acc := 0.0 * reshape(pos of p0, extent(num_particles, 1))
+        new_acc := reduce acc1 := acc for i in 0..num_particles-1 {
+            reduce acc2 := acc1 for j in i+1..num_particles {
+                force := two_body_force(particles[i], particles[j])
 
-            acc2 
-            but (
-                (i,0): acc2[site(i,0)] - force / (m of particles[i]), 
-                (j,0): acc2[site(j,0)] + force / (m of particles[j])
-            )
+                acc2 
+                but (
+                    (i,0): acc2[site(i,0)] - force / (m of particles[i]), 
+                    (j,0): acc2[site(j,0)] + force / (m of particles[j])
+                )
+            }
         }
+        reshape(new_acc, extent(num_particles))
     }
-    reshape(new_acc, extent(num_particles))
 }
 
 advance(s) = {
@@ -170,47 +248,157 @@ advance(s) = {
     vel_half := vel + 0.5 * acc * dt
 
     pos_next := pos + vel_half * dt
-    particles_half := Particle(m, pos_next, vel_half)
-    acc_next := interaction_acceleration(particles_half) + central_acceleration(pos_next, mpos_next)
+    particles_half := Particle(ms, pos_next, vel_half)
+    acc_next := interaction_acceleration(particles_half) #+ central_acceleration(pos_next, mpos_next)
     vel_next := vel_half + 0.5 * acc_next * dt
 
     {
         time: time + dt
-        particles: Particle(m, pos_next, vel_next)
+        particles: Particle(ms, pos_next, vel_next)
         acc: acc_next
         mpos: mpos_next
     }
 }
 
+while true {
+    physics_state <- if physics_state == none then initial_state else advance(physics_state)
+} 
+############################################################
+
+
+
+######################## TEST PLOTS ########################
+cross(a: Vector<Real, 3>, b: Vector<Real, 3>) = {
+    vec(
+        (1 of a) * (2 of b) - (2 of a) * (1 of b)
+        (2 of a) * (0 of b) - (0 of a) * (2 of b)
+        (0 of a) * (1 of b) - (1 of a) * (0 of b)
+    )
+}
 
 energy(parts, mpos) = {
     r := pos of parts
     v := vel of parts
-    ms := m of parts
+    masses := m of parts
 
-    kinetic := 0.5 * ms * dot(v, v)
+    kinetic := 0.5 * masses * dot(v, v)
     potential := central_potential(0 of r, 1 of r, 2 of r, mpos)
     
     sum(kinetic + potential)
 }
 
+period = 2 * pi * sqrt((2*a)^3 / (G * sum(ms)))
+binary_orbit = for t in 0..1000 { mass_pos(t / 999 * period) }
 
 
-while true {
-    physics_state <- if physics_state == none then initial_state else advance(physics_state)
-} 
+esc_rel_v0 = (vel of p0)[1] - (vel of p0)[0]
+esc_esc_v = sqrt(2 * G * sum(ms) / norm(esc_xs[1] - esc_xs[0]))
+esc_inf_v_sq = dot(esc_rel_v0, esc_rel_v0) - esc_esc_v^2
+inst_v = (vel of plot_state["particles"])[1] - (vel of plot_state["particles"])[0]
+
+
+com(parts) = {
+    masses := m of parts
+    pos := pos of parts
+    sum(masses * pos) / sum(masses)
+}
+
+lin_mom(parts) = {
+    masses := m of parts
+    vel := vel of parts
+    sum(masses * vel)
+}
+
+ang_mom(parts) = {
+    p := for i in 0..num_particles {
+        lin_mom(parts[i])
+    }
+    pos := pos of parts
+    sum(cross(pos, p))
+}
+############################################################
+
+
+######################## OUTPUT PAGES ########################
+item(label, k: Test) = block : { color: if page == k then accent else panel_c, pad: 12, width: 100 } {
+    text(label)
+} with tap {
+    page <- k
+    physics_state <- none
+}
+
+menu = block : { gap: 8 } {
+    item("Single",    Single)
+    item("Circle",    Circle)
+    item("Eccentric", Eccentric)
+    item("Escape",    Escape)
+    item("3-Body",    Body3)
+}
+
+singlePage = block {
+    canvas3d : {camera: cam} {
+        points(pos of plot_state["particles"]) : { size: 10, color: rgb(0.8, 0.8, 0.8) }
+    } with orbit(cam) with dolly(cam)
+    text("v = " <> fmt((vel of plot_state["particles"])[0]))
+}
+
+circlePage = block {
+    canvas3d : {camera: cam} {
+        line(r1 of binary_orbit)
+        line(r2 of binary_orbit) : { color: rgb(0.8, 0.4, 0.0) }
+        points(pos of plot_state["particles"][0..1]) : { size: 20 }
+        points(pos of plot_state["particles"][1..2]) : { size: 20, color: rgb(0.8, 0.4, 0.0) }
+    } with orbit(cam) with dolly(cam)
+}
+
+eccentricPage = block {
+    canvas3d : {camera: cam} {
+        line(r1 of binary_orbit)
+        line(r2 of binary_orbit) : { color: rgb(0.8, 0.4, 0.0) }
+        points(pos of plot_state["particles"][0..1]) : { size: 20 }
+        points(pos of plot_state["particles"][1..2]) : { size: 20, color: rgb(0.8, 0.4, 0.0) }
+    } with orbit(cam) with dolly(cam)
+}
+
+escapePage = block {
+    canvas3d : {camera: cam} {
+        points(pos of plot_state["particles"][0..1]) : { size: 10, color: rgb(0.8, 0.8, 0.8) }
+        points(pos of plot_state["particles"][1..2]) : { size: 10, color: rgb(0.8, 0.8, 0.8) }
+    } with orbit(cam) with dolly(cam)
+    text("(v_inf)^2 / v^2 = " <> fmt(esc_inf_v_sq / dot(inst_v, inst_v)))
+}
+
+body3Page = block {
+    canvas3d : {camera: cam} {
+        points(pos of plot_state["particles"][0..1]) : { size: 10 }
+        points(pos of plot_state["particles"][1..2]) : { size: 10, color: rgb(0.8, 0.4, 0.0) }
+        points(pos of plot_state["particles"][2..3]) : { size: 10, color: rgb(0.8, 0.8, 0.8) }
+    } with orbit(cam) with dolly(cam)
+    text("COM = " <> fmt(com(plot_state["particles"])))
+    text("P = " <> fmt(lin_mom(plot_state["particles"])))
+    text("L = " <> fmt(ang_mom(plot_state["particles"])))
+}
+
+content = match page {
+    Single then singlePage
+    Circle then circlePage
+    Eccentric then eccentricPage
+    Escape then escapePage
+    Body3 then body3Page
+}
 
 plot_state = if physics_state == none then initial_state else physics_state
 
 star_size = 30 * vec(1, mass_ratio^(1/3))
 orbits = canvas3d : { camera: cam } {
     points(pos of (plot_state["particles"])) : { size: 5, color: rgb(0.8, 0.8, 0.8) }
-    points(plot_state["mpos"][0..1]) : { size: 0 of star_size, color: rgb(1.0, 0.9, 0.0) }
-    if central_object == "binary" then points(plot_state["mpos"][1..2]) : { size: 1 of star_size, color: rgb(1.0, 0.9 * mass_ratio, 0.0) } 
+    points(r1 of plot_state["mpos"]) : { size: 0 of star_size, color: rgb(1.0, 0.9, 0.0) }
+    if central_object == "binary" then points(r2 of plot_state["mpos"]) : { size: 1 of star_size, color: rgb(1.0, 0.9 * mass_ratio, 0.0) } 
 } with orbit(cam) with dolly(cam)
+##############################################################
 
 
-main = block {
-    orbits
-    text("ΔE/|E|: " <> fmt( (energy(plot_state["particles"], plot_state["mpos"]) - energy(p0, initial_state["mpos"])) / abs(energy(p0, initial_state["mpos"]))))
+main = block : { gap: 16, pad: 22, color: bg } {
+    text("Tests for direct N-body code")
+    [ menu, content ]
 }

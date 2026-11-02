@@ -6,33 +6,26 @@ fiber Particle = (
     vel: Vector<Real, 3>
 )
 
-struct State = {
-    time: Real
-    particles: Array<Particle, 1>
-    acc: Array<Vector<Real, 3>, 1>
-    mpos: Array<Vector<Real, 3>, 1>
-}
+fiber Phase = ( Init | InitialForce | Drift | Force | Kick )
+
 
 param cam = Camera(vec(0.0, 0.0, 0.0), rot([0.0, -1.5708, 0.0]), 12)
 
-param num_particles = 1000
-param inner_r = 1.5
-param outer_r = 5.0
-param eps = 0.01
+param num_particles = 0
+param eps = 0.0
 eps2 = eps * eps
-param dt = 0.01
-state sim_time = 0.0
+param dt = 0.0000001
+
 param G = 1
 param M = 1
-m = 1 * M / num_particles 
+m = 10 * M / num_particles 
 # m = 0.3 * M / num_particles^2 # Mass of particles based on Maxwell ring stability condition
-param a = 1
-param mass_ratio = 0.2
-param ev = vec(0.5, 0.0)
+# param a = 1
+# param mass_ratio = 0.2
+# param ev = vec(0.5, 0.0)
 param golden_angle = 137.5 * pi / 180
 param golden_ratio = (1 + sqrt(5)) / 2
-state physics_state: State|None = none
-state central_object = "binary"
+
 
 
 hashes(i) : { jitter_strength: 0.5 } = {
@@ -50,6 +43,10 @@ rotation(theta: Real) = {
         vec(0, cos(theta), -sin(theta))
         vec(0, sin(theta), cos(theta))
     )
+}
+
+particle_init(): { m: M, center: vec(0,0,0), motion: vec(0,0,0) } = {
+    Particle(M, center, motion)
 }
 
 ring_init(N: Int): { r: 1, center: vec(0,0,0), incline: 0.0, motion: vec(0,0,0) } = {
@@ -142,16 +139,13 @@ halo_init(N: Int) : { rin: 0.5, rout: 2.5, center: vec(0,0,0), motion: vec(0,0,0
 
 }
 
-halo1 = halo_init(num_particles)
-halo2 = halo_init(num_particles) : { center: vec(2,10,5), motion: vec(-0.1,-0.1,-0.1) }
+halo1 = halo_init(num_particles) : { rin: 0.01, rout:5 }
+halo2_pos = 5 * vec(0,1,0)
+halo2_vel = 0.0 * sqrt(G*(M + m * num_particles) / norm(halo2_pos)) * vec(1,0,0)
+halo2 = halo_init(num_particles) : { rin: 0.01, rout:5, center: halo2_pos, motion: halo2_vel }
 p0 = concat(halo1, halo2)
 
-initial_state: State = {
-    time: 0.0
-    particles: p0
-    acc: interaction_acceleration(p0) #+ central_acceleration(pos of p0, mass_pos(0.0))
-    mpos: mass_pos(0.0)
-}
+
 
 
 f(x, e, mean_anom) = x - e * sin(x) - mean_anom
@@ -207,87 +201,92 @@ central_acceleration(vec(x, y, z), mpos) = {
 }
 
 
-interaction_acceleration(particles) = {
-    N := len(m of particles)
-    zero_acc := vec(0,0,0)
-    for i in 0..N {
-        p_i := particles[i]
-        reduce new_acc := zero_acc for j in 0..N {
-            if j != i then {
-                r_sep := (pos of p_i) - (pos of particles[j])
-                r_eff2 := dot(r_sep, r_sep) + eps2
+# Capture the initial array size once so the force loops can still be tiled.
+initial_count = len(pos of p0)
+state n: Int = 0
+state stage_index = 0
+state phase: Phase = Phase(Init)
+state t = 0.0
+state positions: Array<Vector<Real, 3>, 1>|None = none
+state velocities: Array<Vector<Real, 3>, 1>|None = none
+state accelerations: Array<Vector<Real, 3>, 1>|None = none
+state masses: Array<Real, 1>|None = none
 
-                acc := - G * (m of particles[j]) * r_sep / (r_eff2 * sqrt(r_eff2))
+grav_acc(positions, masses) = for i in 0..n {
+    pos_i := positions[i]
+    reduce acc := vec(0,0,0) for j in 0..n {
+        if j != i then {
+            r := pos_i - positions[j]
+            r2 := dot(r,r) + eps2
 
-                new_acc + acc
-            } else {
-                new_acc
-            }
-        }
-    }
-}
-
-advance(s) = {
-    { time, particles, acc, mpos } := s
-    mass := m of particles
-    pos := pos of particles
-    vel := vel of particles
-
-    mpos_next := mass_pos(time + dt)
-
-    vel_half := vel + 0.5 * acc * dt
-
-    pos_next := pos + vel_half * dt
-    particles_half := Particle(mass, pos_next, vel_half)
-    acc_next := interaction_acceleration(particles_half) #+ central_acceleration(pos_next, mpos_next)
-    vel_next := vel_half + 0.5 * acc_next * dt
-
-    {
-        time: time + dt
-        particles: Particle(mass, pos_next, vel_next)
-        acc: acc_next
-        mpos: mpos_next
+            acc - G * masses[j] * r / (r2 * sqrt(r2))
+        } else { acc }
     }
 }
 
 
-energy(parts, mpos) = {
-    r := pos of parts
-    v := vel of parts
-    ms := m of parts
+kick(vel, acc, weight) = vel + 0.5 * acc * dt * weight
+drift(pos, vel_half, weight) = pos + vel_half * dt * weight
 
-    kinetic := 0.5 * ms * dot(v, v)
-    potential := central_potential(0 of r, 1 of r, 2 of r, mpos)
+while phase == Phase(Init) {
+    n <- initial_count
+    positions <- for i in 0..initial_count { pos of p0[i] }
+    velocities <- for i in 0..initial_count { vel of p0[i] }
+    masses <- for i in 0..initial_count { m of p0[i] }
+    phase <- Phase(InitialForce)
+}
+while phase == Phase(InitialForce) {
+    accelerations <- grav_acc(positions, masses)
+    phase <- Phase(Drift)
+}
+while phase == Phase(Drift) {
+    half_vel := kick(velocities, accelerations, 1)
+    velocities <- half_vel
+    positions <- drift(positions, half_vel, 1)
+    phase <- Phase(Force)
+}
+while phase == Phase(Force) {
+    accelerations <- grav_acc(positions, masses)
+    phase <- Phase(Kick)
+}
+while phase == Phase(Kick) {
+    velocities <- kick(velocities, accelerations, 1)
+    # t <- if stage_index == len(weights) - 1 then t + dt else t
+    # stage_index <- if stage_index == len(weights) - 1 then 0 else stage_index + 1
+    t <- t + dt
+    phase <- Phase(Drift)
+}
+
+
+
+# energy(parts, mpos) = {
+#     r := pos of parts
+#     v := vel of parts
+#     ms := m of parts
+
+#     kinetic := 0.5 * ms * dot(v, v)
+#     potential := central_potential(0 of r, 1 of r, 2 of r, mpos)
     
-    sum(kinetic + potential)
-}
+#     sum(kinetic + potential)
+# }
 
 
+plot_positions = if positions == none then pos of p0 else positions
 
-while true {
-    physics_state <- if physics_state == none then initial_state else advance(physics_state)
-    sim_time <- sim_time + dt
-} 
-
-plot_state = if physics_state == none then initial_state else physics_state
-
-star_size = 30 * vec(1, mass_ratio^(1/3))
+# star_size = 30 * vec(1, mass_ratio^(1/3))
 orbits = canvas3d : { camera: cam } {
-    points(pos of (plot_state["particles"])) : { size: 2, color: rgb(0.8, 0.8, 0.8) }
-    points(pos of (plot_state["particles"][num_particles])) : { size: 20, color: rgb(1.0, 0.9, 0.0) }
-    if len(plot_state["particles"]) > num_particles+1 then points(pos of (plot_state["particles"][2*num_particles+1])) : { size: 20, color: rgb(1.0, 0.9, 0.0) }
-    # points(plot_state["mpos"][0..1]) : { size: 0 of star_size, color: rgb(1.0, 0.9, 0.0) }
-    # if central_object == "binary" then points(plot_state["mpos"][1..2]) : { size: 1 of star_size, color: rgb(1.0, 0.9 * mass_ratio, 0.0) } 
+    points(plot_positions) : { size: 2, color: rgb(0.8, 0.8, 0.8) }
+    points(plot_positions[num_particles]) : { size: 20, color: rgb(1.0, 0.9, 0.0) }
+    if n > num_particles+1 then points(plot_positions[2*num_particles+1]) : { size: 20, color: rgb(1.0, 0.9, 0.0) }
 } with orbit(cam) with dolly(cam)
 
 
-particle_masses = m of plot_state["particles"]
-particle_positions = pos of plot_state["particles"]
-particle_velocities = pos of plot_state["particles"]
-central_positions = plot_state["mpos"]
+particle_masses = if masses == none then m of p0 else masses
+particle_positions = if positions == none then pos of p0 else positions
+particle_velocities = if velocities == none then vel of p0 else velocities
 
 
 main = block {
-    text("t = " <> fmt(sim_time)) : { justify: "center" }
+    text("t = " <> fmt(t)) : { justify: "center" }
     orbits
 }

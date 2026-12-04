@@ -11,14 +11,15 @@ fiber Phase = ( Init | InitialForce | Drift | Force | Kick )
 
 param cam = Camera(vec(0.0, 0.0, 0.0), rot([0.0, -1.5708, 0.0]), 12)
 
-param num_particles = 0
+param num_particles = 1000
 param eps = 0.0
 eps2 = eps * eps
-param dt = 0.0000001
-
+param dt_init = 0.01
+state dt: Real|None = none
+# param dt = 0.01
 param G = 1
 param M = 1
-m = 10 * M / num_particles 
+m = 1 * M / num_particles
 # m = 0.3 * M / num_particles^2 # Mass of particles based on Maxwell ring stability condition
 # param a = 1
 # param mass_ratio = 0.2
@@ -139,10 +140,10 @@ halo_init(N: Int) : { rin: 0.5, rout: 2.5, center: vec(0,0,0), motion: vec(0,0,0
 
 }
 
-halo1 = halo_init(num_particles) : { rin: 0.01, rout:5 }
+halo1 = halo_init(num_particles) : { rin: 0.01, rout:2.5 }
 halo2_pos = 5 * vec(0,1,0)
-halo2_vel = 0.0 * sqrt(G*(M + m * num_particles) / norm(halo2_pos)) * vec(1,0,0)
-halo2 = halo_init(num_particles) : { rin: 0.01, rout:5, center: halo2_pos, motion: halo2_vel }
+halo2_vel = 0.1 * sqrt(G*(M) / norm(halo2_pos)) * vec(1,0,0)
+halo2 = halo_init(num_particles) : { rin: 0.01, rout:2.5, center: halo2_pos, motion: vec(0.0000126,0,0) }
 p0 = concat(halo1, halo2)
 
 
@@ -211,6 +212,10 @@ state positions: Array<Vector<Real, 3>, 1>|None = none
 state velocities: Array<Vector<Real, 3>, 1>|None = none
 state accelerations: Array<Vector<Real, 3>, 1>|None = none
 state masses: Array<Real, 1>|None = none
+state v_over_a: Array<Real, 1>|None = none
+state r_over_a: Real|None = none
+state r_over_v: Real|None = none
+state min_r = 1e5
 
 grav_acc(positions, masses) = for i in 0..n {
     pos_i := positions[i]
@@ -224,11 +229,18 @@ grav_acc(positions, masses) = for i in 0..n {
     }
 }
 
+bhs = [num_particles, 2*num_particles + 1]
 
-kick(vel, acc, weight) = vel + 0.5 * acc * dt * weight
-drift(pos, vel_half, weight) = pos + vel_half * dt * weight
+kick(vel, acc) = vel + 0.5 * acc * dt
+drift(pos, vel_half) = pos + vel_half * dt
 
+##########################
+##### Initialization #####
 while phase == Phase(Init) {
+    dt <- dt_init
+    v_over_a <- array([20, 20])
+    r_over_a <- 20
+    r_over_v <- 20
     n <- initial_count
     positions <- for i in 0..initial_count { pos of p0[i] }
     velocities <- for i in 0..initial_count { vel of p0[i] }
@@ -239,10 +251,20 @@ while phase == Phase(InitialForce) {
     accelerations <- grav_acc(positions, masses)
     phase <- Phase(Drift)
 }
+##########################
+
+#########################
+####### Evolution #######
 while phase == Phase(Drift) {
-    half_vel := kick(velocities, accelerations, 1)
+    # v_over_a <- for i in 0..len(bhs) { norm(velocities[bhs[i]]) / norm(accelerations[bhs[i]]) }
+    # r_over_a <- sqrt(norm(positions[bhs[0]] - positions[bhs[1]]) / norm(accelerations[bhs[0]]))
+    r_over_v <- norm(positions[bhs[0]] - positions[bhs[1]]) / norm(velocities[bhs[0]] - velocities[bhs[1]])
+    dt <- min(min(dt_init, 0.01 * r_over_v))
+    half_vel := kick(velocities, accelerations)
     velocities <- half_vel
-    positions <- drift(positions, half_vel, 1)
+    positions <- drift(positions, half_vel)
+    r_sep := norm(positions[bhs[0]] - positions[bhs[1]])
+    min_r <- min(min_r, r_sep)
     phase <- Phase(Force)
 }
 while phase == Phase(Force) {
@@ -250,13 +272,11 @@ while phase == Phase(Force) {
     phase <- Phase(Kick)
 }
 while phase == Phase(Kick) {
-    velocities <- kick(velocities, accelerations, 1)
-    # t <- if stage_index == len(weights) - 1 then t + dt else t
-    # stage_index <- if stage_index == len(weights) - 1 then 0 else stage_index + 1
+    velocities <- kick(velocities, accelerations)
     t <- t + dt
     phase <- Phase(Drift)
 }
-
+#########################
 
 
 # energy(parts, mpos) = {
@@ -285,8 +305,11 @@ particle_masses = if masses == none then m of p0 else masses
 particle_positions = if positions == none then pos of p0 else positions
 particle_velocities = if velocities == none then vel of p0 else velocities
 
+plot_dt = if dt == none then dt_init else dt
 
 main = block {
     text("t = " <> fmt(t)) : { justify: "center" }
+    text("dt = " <> fmt(plot_dt)) : { justify: "center" }
+    text("min_r = " <> fmt(min_r)) : { justify: "center" }
     orbits
 }
